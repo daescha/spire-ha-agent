@@ -238,14 +238,17 @@ func (s *brokerSDSSource) run(ctx context.Context, pid int, out chan *sdsUpdate)
 	bs.startPumps(&started, startPump)
 	log.Printf("sds pid=%d: upstream sides available: %s", pid, bs.sidesAvailable())
 
+	var sides svidSides
 	var resp *broker.SubscribeToX509SVIDResponse
 	var last *sdsUpdate
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case resp = <-chan1:
-		case resp = <-chan2:
+		case r := <-chan1:
+			resp = sides.update(0, r)
+		case r := <-chan2:
+			resp = sides.update(1, r)
 		case <-bundleChan:
 			bundleChan = bs.currentX509BundleChan()
 		case <-clientsChan:

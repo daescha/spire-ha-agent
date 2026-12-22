@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"log"
 	"net"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -321,6 +323,25 @@ func getBrokerX509SVIDs(dctx context.Context, ref *broker.WorkloadReference, tag
 			}
 		}
 	}
+}
+
+// The latest SVID answer of each upstream side on one stream.
+type svidSides [2]*broker.SubscribeToX509SVIDResponse
+
+// Records a side's answer and returns the one to serve. An empty answer yields to the other side's unexpired SVIDs.
+func (s *svidSides) update(id int, resp *broker.SubscribeToX509SVIDResponse) *broker.SubscribeToX509SVIDResponse {
+	s[id] = resp
+	if other := s[1-id]; len(resp.GetSvids()) == 0 && hasUnexpiredSVID(other) {
+		return other
+	}
+	return resp
+}
+
+func hasUnexpiredSVID(resp *broker.SubscribeToX509SVIDResponse) bool {
+	return slices.ContainsFunc(resp.GetSvids(), func(svid *broker.X509SVID) bool {
+		certs, err := x509.ParseCertificates(svid.GetX509Svid())
+		return err == nil && len(certs) > 0 && time.Now().Before(certs[0].NotAfter)
+	})
 }
 
 func getBrokerX509Bundles(dctx context.Context, ref *broker.WorkloadReference, tag string, client broker.APIClient, notify chan *broker.SubscribeToX509BundlesResponse) {
@@ -646,15 +667,18 @@ func (s *brokerServer) FetchX509SVID(req *workload.X509SVIDRequest, downstream w
 	s.startPumps(&started, startPump)
 	log.Printf("broker x509fetch pid=%d: upstream sides available: %s", pid, s.sidesAvailable())
 
+	var sides svidSides
 	var resp *broker.SubscribeToX509SVIDResponse
 	for resp == nil {
 		select {
 		case <-dctx.Done():
 			log.Printf("broker x509fetch client disconnected\n")
 			return nil
-		case resp = <-chan1:
+		case r := <-chan1:
+			resp = sides.update(0, r)
 			log.Printf("broker x509fetch got new certs\n")
-		case resp = <-chan2:
+		case r := <-chan2:
+			resp = sides.update(1, r)
 			log.Printf("broker x509fetch got new certs2\n")
 		case <-clientsChan:
 			// A side finished setup after we opened. Without this the only
@@ -682,11 +706,13 @@ func (s *brokerServer) FetchX509SVID(req *workload.X509SVIDRequest, downstream w
 			case <-dctx.Done():
 				log.Printf("broker x509fetch client disconnected\n")
 				return nil
-			case resp = <-chan1:
+			case r := <-chan1:
+				resp = sides.update(0, r)
 				log.Printf("broker x509fetch got new certs\n")
 				pb = s.brokerResponseToWorkloadResponse(resp)
 				diff = true
-			case resp = <-chan2:
+			case r := <-chan2:
+				resp = sides.update(1, r)
 				log.Printf("broker x509fetch got new certs2\n")
 				pb = s.brokerResponseToWorkloadResponse(resp)
 				diff = true

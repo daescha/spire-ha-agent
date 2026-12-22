@@ -229,13 +229,16 @@ func (e *brokerEndpointServer) SubscribeToX509SVID(req *broker.SubscribeToX509SV
 	e.bs.startPumps(&started, startPump)
 	log.Printf("broker endpoint x509svid %s: upstream sides available: %s", tag, e.bs.sidesAvailable())
 
+	var sides svidSides
 	var resp *broker.SubscribeToX509SVIDResponse
 	for resp == nil {
 		select {
 		case <-dctx.Done():
 			return nil
-		case resp = <-chan1:
-		case resp = <-chan2:
+		case r := <-chan1:
+			resp = sides.update(0, r)
+		case r := <-chan2:
+			resp = sides.update(1, r)
 		case <-clientsChan:
 			// A side finished setup after we opened; join it to this stream
 			// rather than staying pinned to whoever was up at open time.
@@ -259,10 +262,12 @@ func (e *brokerEndpointServer) SubscribeToX509SVID(req *broker.SubscribeToX509SV
 			select {
 			case <-dctx.Done():
 				return nil
-			case resp = <-chan1:
+			case r := <-chan1:
+				resp = sides.update(0, r)
 				pb = e.bs.mergeBrokerSVIDResponse(resp)
 				diff = true
-			case resp = <-chan2:
+			case r := <-chan2:
+				resp = sides.update(1, r)
 				pb = e.bs.mergeBrokerSVIDResponse(resp)
 				diff = true
 			case <-bundleChan:
